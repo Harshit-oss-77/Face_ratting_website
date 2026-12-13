@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#07090E">
+<title>FaceLab AI — Biometric &amp; Looksmaxxing Analyzer</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
+<style>
+html{background:#07090E}
+body{background:radial-gradient(70% 35% at 50% 0,rgba(0,240,255,.12),transparent),#07090E;color:#e6edf3;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+.g{background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.09);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-radius:1.1rem}
+.mir{transform:scaleX(-1)}
+.pri{background:linear-gradient(90deg,#00F0FF,#10B981);color:#04110e;font-weight:800;border-radius:1rem;box-shadow:0 0 28px rgba(0,240,255,.25)}
+button:disabled{opacity:.4}
+button:active{transform:scale(.98)}
+</style>
+</head>
+<body class="min-h-screen pb-10">
+<main class="max-w-md mx-auto px-4" style="padding-top:max(1.25rem,env(safe-area-inset-top))">
+ <header class="text-center mb-4">
+  <h1 class="text-3xl font-black tracking-tight"><span style="color:#00F0FF">Face</span>Lab <span class="text-emerald-400">AI</span></h1>
+  <p class="text-sm text-slate-400 mt-1">Biometric &amp; looksmaxxing analyzer</p>
+  <p class="inline-block mt-2 text-xs px-3 py-1.5 rounded-full g text-emerald-400">🔒 100% On-Device AI — Photos never leave your device</p>
+ </header>
+
+ <section id="load" class="g p-4 mb-3">
+  <div id="lt" class="text-sm text-slate-300 mb-2">Initializing AI models…</div>
+  <div class="h-2 rounded bg-white/10 overflow-hidden"><div id="lb" class="h-full rounded transition-all duration-300" style="width:3%;background:linear-gradient(90deg,#00F0FF,#10B981)"></div></div>
+ </section>
+
+ <section class="g p-2 mb-3">
+  <div id="stage" class="relative mx-auto overflow-hidden rounded-xl bg-black" style="aspect-ratio:3/4;width:min(100%,51vh)">
+   <video id="v" class="absolute inset-0 w-full h-full object-fill" autoplay playsinline muted></video>
+   <img id="ph" class="absolute inset-0 w-full h-full object-fill hidden" alt="Uploaded selfie">
+   <canvas id="ov" class="absolute inset-0 w-full h-full"></canvas>
+   <div id="msg" class="absolute inset-0 items-center justify-center text-center p-6 text-sm text-slate-300 bg-black/60 pointer-events-none" style="display:flex">Starting camera…</div>
+  </div>
+ </section>
+
+ <div class="grid grid-cols-2 gap-2 mb-2">
+  <button id="scan" disabled class="pri col-span-2 py-4 text-base">⚡ Scan &amp; Analyze</button>
+  <button id="sw" class="g py-3 text-sm">🔄 Switch Camera</button>
+  <label class="g py-3 text-sm text-center cursor-pointer">📷 Upload Photo<input id="up" type="file" accept="image/*" class="hidden"></label>
+ </div>
+ <p id="st" class="text-center text-xs text-slate-400 min-h-[1rem]"></p>
+
+ <section id="res" class="hidden mt-4 space-y-3">
+  <div id="rb" class="space-y-3"></div>
+  <button id="dl" class="pri w-full py-4 text-base">⬇ Download Result Card</button>
+ </section>
+
+ <p class="text-[11px] leading-relaxed text-slate-500 text-center mt-6 px-2">For entertainment only — not medical or psychological advice. Readings change with lighting, camera lens distortion (wide-angle selfies widen features), head angle and expression. Scores describe geometric proportions, not your worth.</p>
+</main>
+
+<script>
+const $=i=>document.getElementById(i),MODEL_URL='https://cdn.jsdelivr.net/gh/vladmandic/face-api/model/';
+const V=$('v'),PH=$('ph'),OV=$('ov'),X=OV.getContext('2d'),STG=$('stage'),MSG=$('msg'),ST=$('st'),SC=$('scan');
+let facing='user',stream=null,mode='cam',src=null,shot=null,ready=false,scanning=false,busy=false,hold=0,out=null;
+const OL=()=>new faceapi.TinyFaceDetectorOptions({inputSize:224,scoreThreshold:.5}),OF=()=>new faceapi.TinyFaceDetectorOptions({inputSize:416,scoreThreshold:.5});
+const say=t=>{ST.textContent=t},msg=t=>{MSG.innerHTML=t;MSG.style.display=t?'flex':'none'};
+const mean=a=>a.reduce((s,v)=>s+v,0)/a.length,clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+const band=(v,lo,hi,w)=>10*Math.max(0,1-(v<lo?lo-v:v>hi?v-hi:0)/w);
+
+/* ---------- models ---------- */
+async function load(){
+ const L=$('lt'),B=$('lb'),n=[['face detector',faceapi.nets.tinyFaceDetector],['landmarks',faceapi.nets.faceLandmark68Net],['age & gender',faceapi.nets.ageGenderNet]];
+ try{
+  await faceapi.tf?.ready?.();
+  for(let i=0;i<3;i++){L.textContent=`Loading ${n[i][0]} (${i+1}/3)…`;B.style.width=(i/3*100+6)+'%';await n[i][1].loadFromUri(MODEL_URL);B.style.width=((i+1)/3*100)+'%'}
+  ready=true;L.textContent='AI models ready ✓';setTimeout(()=>$('load').classList.add('hidden'),700);SC.disabled=false;
+ }catch(e){console.error(e);L.innerHTML='Could not load AI models. Check your connection, then <u onclick="location.reload()">reload</u>.'}
+}
+
+/* ---------- camera / photo ---------- */
+function fit(w,h){const r=w/h;STG.style.aspectRatio=r;STG.style.width=`min(100%,${(68*r).toFixed(1)}vh)`;OV.width=w;OV.height=h}
+function stopCam(){stream&&stream.getTracks().forEach(t=>t.stop());stream=null}
+async function cam(){
+ stopCam();mode='cam';last=null;PH.classList.add('hidden');V.classList.remove('hidden');X.clearRect(0,0,OV.width,OV.height);msg('Starting camera…');
+ if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return msg('Camera API unavailable. Open this page over HTTPS or use Upload Photo.');
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:720},height:{ideal:960}},audio:false});
+  V.srcObject=stream;V.muted=true;await V.play();
+  V.classList.toggle('mir',facing==='user');OV.classList.toggle('mir',facing==='user');
+  fit(V.videoWidth,V.videoHeight);msg('');
+ }catch(e){
+  const n=e.name,t=n==='NotAllowedError'||n==='SecurityError'?'Camera permission denied':n==='NotFoundError'?'No camera found':'Camera unavailable';
+  msg(`<div><div class="text-3xl mb-2">📵</div><b>${t}</b><p class="mt-2 text-xs text-slate-400">Allow camera access in your browser or site settings, then tap Switch Camera to retry — or use Upload Photo.</p></div>`);
+ }
+}
+let last=null;
+$('sw').onclick=()=>{if(scanning)return;facing=facing==='user'?'environment':'user';cam()};
+$('up').onchange=e=>{
+ const f=e.target.files[0];if(!f||scanning)return;const u=URL.createObjectURL(f),im=new Image();
+ im.onload=()=>{
+  stopCam();const s=Math.min(1,1080/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');
+  c.width=Math.round(im.naturalWidth*s);c.height=Math.round(im.naturalHeight*s);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+  src=c;mode='photo';PH.src=c.toDataURL('image/jpeg',.92);PH.classList.remove('hidden');V.classList.add('hidden');OV.classList.remove('mir');
+  fit(c.width,c.height);msg('');X.clearRect(0,0,c.width,c.height);say('Photo loaded — tap Scan & Analyze.');URL.revokeObjectURL(u);
+ };
+ im.onerror=()=>say('Could not read that image. Try a JPG or PNG.');im.src=u;e.target.value='';
+};
+
+/* ---------- overlay ---------- */
+const CT=[[0,16],[17,21],[22,26],[27,30],[31,35],[36,41,1],[42,47,1],[48,59,1],[60,67,1]];
+function draw(d,sp){
+ const w=OV.width,k=w/420;X.clearRect(0,0,w,OV.height);if(!d)return;
+ const P=d.landmarks.positions,b=d.detection.box,L=(i,j)=>{X.moveTo(P[i].x,P[i].y);X.lineTo(P[j].x,P[j].y)};
+ X.strokeStyle='#00F0FF';X.lineWidth=k;X.globalAlpha=.28;X.beginPath();
+ [0,2,4,6,8,10,12,14,16,17,19,21,22,24,26,36,39,42,45,48,51,54,57].forEach(i=>L(30,i));
+ [[36,48],[45,54],[39,31],[42,35],[17,36],[26,45],[4,48],[12,54],[8,57],[21,27],[22,27]].forEach(([i,j])=>L(i,j));X.stroke();
+ X.globalAlpha=.9;X.lineWidth=1.6*k;
+ CT.forEach(([a,z,c])=>{X.beginPath();X.moveTo(P[a].x,P[a].y);for(let i=a+1;i<=z;i++)X.lineTo(P[i].x,P[i].y);c&&X.closePath();X.stroke()});
+ X.fillStyle='#00F0FF';P.forEach(p=>{X.beginPath();X.arc(p.x,p.y,1.7*k,0,7);X.fill()});
+ X.strokeStyle='#10B981';X.lineWidth=2.6*k;X.beginPath();L(36,39);L(42,45);X.stroke();
+ const dx=P[42].x-P[39].x,dy=P[42].y-P[39].y;X.setLineDash([5*k,5*k]);X.lineWidth=1.4*k;
+ X.strokeStyle='#fff';X.beginPath();X.moveTo(P[36].x-dx*.2,P[39].y-dy*.9);X.lineTo(P[45].x+dx*.2,P[42].y+dy*.9);X.stroke();
+ X.strokeStyle='#10B981';X.beginPath();X.moveTo((P[21].x+P[22].x)/2-(P[33].x-P[27].x)*.6,(P[21].y+P[22].y)/2-(P[33].y-P[27].y)*.6);X.lineTo(P[8].x,P[8].y);X.stroke();X.setLineDash([]);
+ const m=b.width*.08,x0=b.x-m,y0=b.y-m,x1=b.x+b.width+m,y1=b.y+b.height+m,n=Math.min(b.width,b.height)*.22;
+ X.strokeStyle='#00F0FF';X.lineWidth=3.4*k;X.beginPath();
+ [[x0,y0,1,1],[x1,y0,-1,1],[x0,y1,1,-1],[x1,y1,-1,-1]].forEach(([x,y,sx,sy])=>{X.moveTo(x+sx*n,y);X.lineTo(x,y);X.lineTo(x,y+sy*n)});X.stroke();
+ if(sp!=null){let t=(sp*3)%2;t=t>1?2-t:t;const y=y0+t*(y1-y0);X.fillStyle='rgba(0,240,255,.22)';X.fillRect(x0,y-7*k,x1-x0,14*k);X.fillStyle='#00F0FF';X.fillRect(x0,y-k,x1-x0,2*k)}
+ X.globalAlpha=1;
+}
+async function loop(){
+ if(mode==='cam'&&!scanning&&!busy&&ready&&V.videoWidth&&V.readyState>=2){
+  busy=true;
+  try{const d=await faceapi.detectSingleFace(V,OL()).withFaceLandmarks();if(!scanning){last=d;draw(d);if(performance.now()>hold)say(d?'Face locked ✓ — tap Scan & Analyze':'Looking for a face… center it in good light')}}catch(e){}
+  busy=false;
+ }
+ requestAnimationFrame(loop);
+}
+
+/* ---------- real geometry from the 68 landmarks ---------- */
+function measure(P){
+ const an=Math.atan2(P[42].y-P[39].y,P[42].x-P[39].x),c=Math.cos(-an),s=Math.sin(-an),ox=(P[39].x+P[42].x)/2,oy=(P[39].y+P[42].y)/2;
+ const R=P.map(q=>({x:(q.x-ox)*c-(q.y-oy)*s,y:(q.x-ox)*s+(q.y-oy)*c})); // roll-corrected via inter-ocular line
+ const d=(i,j)=>Math.hypot(R[i].x-R[j].x,R[i].y-R[j].y),deg=180/Math.PI;
+ const tilt=(Math.atan2(R[39].y-R[36].y,R[39].x-R[36].x)+Math.atan2(R[42].y-R[45].y,R[45].x-R[42].x))*deg/2;
+ const ax=R[33].x-R[27].x,ay=R[33].y-R[27].y,L=Math.hypot(ax,ay),ux=ax/L,uy=ay/L,nx=-uy,ny=ux;
+ const f=k=>{const x=R[k].x-R[27].x,y=R[k].y-R[27].y;return[x*nx+y*ny,x*ux+y*uy]};
+ const pr=[...Array(8).keys()].map(i=>[i,16-i]).concat([[17,26],[18,25],[19,24],[20,23],[21,22],[36,45],[37,44],[38,43],[39,42],[40,47],[41,46],[31,35],[32,34],[48,54],[49,53],[50,52],[59,55],[58,56]]);
+ let e=0;pr.forEach(([i,j])=>{const[a1,b1]=f(i),[a2,b2]=f(j);e+=Math.hypot(a1+a2,b1-b2)});e/=pr.length;
+ return{tilt,sym:clamp(100-250*e/d(0,16),0,100),fw:d(1,15)/Math.abs(R[51].y-(R[19].y+R[24].y)/2),
+  esr:d(39,42)/((d(36,39)+d(42,45))/2),jaw:d(4,12)/d(1,15),mid:d(33,8)/d(27,33),nm:d(48,54)/d(31,35)};
+}
+const TX=[
+ ['Lifted outer eye corners give an alert, striking eye area. Keep brows tidy to frame it.','Keep brow tails groomed and lifted, shoot from slightly below eye level with chin level, and sleep well to reduce under-eye puffiness.'],
+ ['Excellent left–right balance. Shoot straight-on to show it off.','Part hair on your stronger side, shoot straight-on with even front lighting, and avoid head tilt or chewing on one side.'],
+ ['A strong width-to-height ratio gives a robust, dimorphic upper face.','Shape stubble or a short beard to add width, or keep sides tighter with more volume on top to rebalance height.'],
+ ['Well-balanced eye spacing — a core pillar of facial harmony.','Groom brows to rebalance spacing (extend the inner brow if close-set, trim it if wide-set) and avoid wide-angle close-ups.'],
+ ['A defined, angular jaw-to-cheek taper reads as strong bone structure.','Reduce facial bloat with hydration, lower sodium and good sleep; keep upright posture and a clean neckline or defined stubble edge.'],
+ ['Compact midface with harmonious lower-third proportions.','Use hair volume or a textured fringe to balance the thirds, keep your chin level and hold the camera at eye height.'],
+ ['Mouth-to-nose proportion sits right in the ideal band.','Keep lips hydrated and the lip line groomed; a well-shaped beard or stubble can balance mouth and nose width.']];
+const tier=(p,m)=>p<4?['Sub-5','Below normie range']:p<4.8?['LTN','Low-Tier Normie']:p<5.5?['MTN','Mid-Tier Normie']:p<6.3?['HTN','High-Tier Normie']:p<7.1?(m?['Chadlite','Near-Chad proportions']:['Stacy-lite','Near-Stacy proportions']):(m?['Chad / True Adam','Elite proportions']:['Stacy / True Eve','Elite proportions']);
+function rate(A,age,male,conf,n){
+ const t=A.tilt,M=[
+  {n:'Canthal Tilt',v:(t>0?'+':'')+t.toFixed(1)+'°',l:t>2.5?'Positive — Hunter Eye indicator':t>=-1.5?'Neutral canthal tilt':'Negative — Prey Eye indicator',s:band(t,2.5,9,10),w:.14},
+  {n:'Facial Symmetry',v:A.sym.toFixed(1)+'%',l:'Mirror deviation vs. nasal midline',s:clamp((A.sym-78)/20,0,1)*10,w:.24},
+  {n:'fWHR',v:A.fw.toFixed(2),l:A.fw>2?'Wide — high dimorphism':A.fw>=1.8?'Ideal band (1.8–2.0)':'Narrower upper face',s:band(A.fw,1.8,2,.7),w:.12},
+  {n:'Eye Spacing (ESR)',v:A.esr.toFixed(2),l:A.esr<.9?'Close-set eyes':A.esr>1.1?'Wide-set eyes':'Balanced (~1.0)',s:band(A.esr,.95,1.05,.4),w:.1},
+  {n:'Jaw Taper',v:A.jaw.toFixed(2),l:A.jaw>=.9?'Angular, wide jawline':A.jaw>=.8?'Balanced taper':'Soft, tapered jaw',s:band(A.jaw,.82,.92,.2),w:.16},
+  {n:'Midface / Lower Third',v:A.mid.toFixed(2),l:A.mid>=1.9?'Compact midface, strong chin projection':A.mid>=1.5?'Compact midface, harmonious chin':'Longer midface, shorter chin',s:band(A.mid,1.5,1.9,.7),w:.14},
+  {n:'Mouth : Nose Width',v:A.nm.toFixed(2),l:'Ideal range ≈ 1.5–1.6',s:band(A.nm,1.45,1.65,.6),w:.1}];
+ M.forEach((m,i)=>{m.up=TX[i][0];m.tip=TX[i][1]});
+ const g=clamp(M.reduce((s,m)=>s+m.s*m.w,0),0,10),psl=Math.round(clamp(1+7*Math.pow(g/10,1.6),1,8)*10)/10,S=[...M].sort((a,b)=>b.s-a.s);
+ const hm=(M[2].s+M[3].s+M[5].s+M[6].s)/4,dm=(M[4].s+M[2].s)/2,sy=A.sym;
+ return{M,g,score:g.toFixed(1),psl:psl.toFixed(1),tier:tier(psl,male),age,male,conf,n,halo:S.slice(0,2),weak:S.slice(-2).reverse(),
+  tags:[['Eye Area',t>2.5?'Hunter':t>=-1.5?'Neutral':'Prey-leaning'],['Facial Harmony',hm>=8?'High':hm>=6?'Good':'Developing'],['Bone Structure',dm>=8?'Strongly dimorphic':dm>=6?'Moderate':'Soft'],['Symmetry Grade',sy>=94?'S':sy>=90?'A':sy>=85?'B':'C'],['Est. Age',age.toFixed(1)+' ±2']]};
+}
+
+/* ---------- scan ---------- */
+function snap(){const c=document.createElement('canvas');c.width=V.videoWidth;c.height=V.videoHeight;const x=c.getContext('2d');if(facing==='user'){x.translate(c.width,0);x.scale(-1,1)}x.drawImage(V,0,0);shot=c}
+async function scan(){
+ if(!ready||scanning)return;
+ const cm=mode==='cam';if(cm&&!V.videoWidth)return say('Camera not ready — allow access or upload a photo.');if(!cm&&!src)return say('Upload a photo first.');
+ scanning=true;SC.disabled=true;shot=null;$('res').classList.add('hidden');
+ const el=cm?V:src,N=cm?10:1,fr=[],t0=performance.now();let it=0;
+ try{
+  for(;;){
+   const t=performance.now()-t0;
+   if(fr.length>=N||(cm&&((t>=2000&&fr.length>=8)||t>5000))||(!cm&&it>0))break;
+   const d=await faceapi.detectSingleFace(el,OF()).withFaceLandmarks().withAgeAndGender();it++;
+   if(d){fr.push({m:measure(d.landmarks.positions),a:d.age,g:d.gender,p:d.genderProbability});draw(d,Math.min(1,(performance.now()-t0)/2000));if(cm&&fr.length==5)snap();say(cm?`Scanning… ${fr.length}/${N} frames — hold still`:'Analyzing photo…')}else draw(null);
+   if(cm)await new Promise(r=>setTimeout(r,Math.max(0,t0+it*200-performance.now())));
+  }
+ }catch(e){console.error(e)}
+ scanning=false;SC.disabled=false;
+ if(fr.length<(cm?3:1)){hold=performance.now()+4000;return say('No stable face found. Face the camera, add light, hold still and retry.')}
+ if(cm){if(!shot)snap()}else shot=src;
+ const A={};Object.keys(fr[0].m).forEach(k=>A[k]=mean(fr.map(f=>f.m[k])));
+ const pm=mean(fr.map(f=>f.g==='male'?f.p:1-f.p));
+ out=rate(A,mean(fr.map(f=>f.a)),pm>=.5,Math.max(pm,1-pm)*100,fr.length);
+ render(out);$('res').classList.remove('hidden');say('Analysis complete ✓');hold=performance.now()+6000;
+ $('res').scrollIntoView({behavior:'smooth'});
+}
+SC.onclick=scan;
+
+/* ---------- results UI ---------- */
+const col=s=>s>=7.5?'#10B981':s>=5?'#00F0FF':'#F59E0B';
+function render(o){
+ const c=col(o.g),a=Math.round(o.age),st=(l,v,s)=>`<div><div class="text-xs text-slate-400">${l}</div><div class="text-3xl font-black" style="color:${c}">${v}</div><div class="text-[11px] text-slate-500">${s}</div></div>`;
+ const li=(m,k,cl)=>`<div class="mb-3 last:mb-0"><div class="flex justify-between text-sm font-semibold"><span>${m.n}</span><span style="color:${cl}">${m.v}</span></div><p class="text-xs text-slate-300 mt-0.5">${m[k]}</p></div>`;
+ $('rb').innerHTML=`<div class="g p-5 text-center">
+  <div class="inline-block px-5 py-1.5 rounded-full text-lg font-extrabold" style="background:${c}22;color:${c};border:1px solid ${c}">${o.tier[0]}</div>
+  <div class="text-xs text-slate-400 mt-1">${o.tier[1]}</div>
+  <div class="grid grid-cols-3 gap-2 mt-4">${st('Face score',o.score,'out of 10.0')}${st('PSL',o.psl,'scale 1.0–8.0')}${st('Age',o.age.toFixed(1),`range ${a-2}–${a+2}`)}</div>
+  <div class="text-xs text-slate-400 mt-3">${o.male?'Male':'Female'} ${o.conf.toFixed(0)}% confidence · ${o.n} frame${o.n>1?'s':''} averaged</div></div>
+ <div class="flex flex-wrap gap-2 justify-center">${o.tags.map(t=>`<span class="g px-3 py-1.5 text-xs"><span class="text-slate-400">${t[0]}</span> <b>${t[1]}</b></span>`).join('')}</div>
+ <div class="g p-4 space-y-3">${o.M.map(m=>`<div><div class="flex justify-between text-sm"><span>${m.n}</span><b style="color:${col(m.s)}">${m.v}</b></div><div class="h-1.5 rounded bg-white/10 mt-1"><div class="h-full rounded" style="width:${Math.max(4,m.s*10)}%;background:${col(m.s)}"></div></div><div class="text-[11px] text-slate-400 mt-0.5">${m.l}</div></div>`).join('')}</div>
+ <div class="g p-4"><h3 class="font-bold mb-3 text-emerald-400">Halo features</h3>${o.halo.map(m=>li(m,'up','#10B981')).join('')}</div>
+ <div class="g p-4"><h3 class="font-bold mb-3 text-amber-400">Softmaxxing targets</h3>${o.weak.map(m=>li(m,'tip','#F59E0B')).join('')}</div>`;
+}
+
+/* ---------- result card (1080×1920 PNG) ---------- */
+function rr(x,X0,Y,w,h,r){x.beginPath();x.moveTo(X0+r,Y);x.arcTo(X0+w,Y,X0+w,Y+h,r);x.arcTo(X0+w,Y+h,X0,Y+h,r);x.arcTo(X0,Y+h,X0,Y,r);x.arcTo(X0,Y,X0+w,Y,r);x.closePath()}
+function cover(x,im,X0,Y,w,h){const s=Math.max(w/im.width,h/im.height);x.drawImage(im,X0+(w-im.width*s)/2,Y+(h-im.height*s)/2,im.width*s,im.height*s)}
+function card(){
+ const o=out,W=1080,H=1920,c=document.createElement('canvas');c.width=W;c.height=H;const x=c.getContext('2d'),ff='system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+ const bg=x.createLinearGradient(0,0,0,H);bg.addColorStop(0,'#07090E');bg.addColorStop(1,'#0a1d22');x.fillStyle=bg;x.fillRect(0,0,W,H);
+ const rg=x.createRadialGradient(W/2,0,0,W/2,0,850);rg.addColorStop(0,'rgba(0,240,255,.22)');rg.addColorStop(1,'rgba(0,240,255,0)');x.fillStyle=rg;x.fillRect(0,0,W,H);
+ x.textAlign='center';x.fillStyle='#00F0FF';x.font=`900 62px ${ff}`;x.fillText('FaceLab AI',W/2,120);
+ x.fillStyle='#94a3b8';x.font=`500 26px ${ff}`;x.fillText('Biometric & looksmaxxing analysis',W/2,165);
+ x.save();rr(x,90,205,900,900,44);x.clip();cover(x,shot,90,205,900,900);x.restore();
+ rr(x,90,205,900,900,44);x.strokeStyle='#00F0FF';x.lineWidth=4;x.stroke();
+ [['Age estimate',Math.round(o.age)+' ±2',255,60],['PSL score',o.psl,540,92],['Face score',o.score+'/10',825,60]].forEach(([a,b,px,fs])=>{x.fillStyle='#94a3b8';x.font=`600 26px ${ff}`;x.fillText(a,px,1175);x.fillStyle='#fff';x.font=`900 ${fs}px ${ff}`;x.fillText(b,px,1265)});
+ const tw=Math.max(380,o.tier[0].length*38+110);rr(x,W/2-tw/2,1310,tw,96,48);x.fillStyle='rgba(16,185,129,.18)';x.fill();x.strokeStyle='#10B981';x.stroke();
+ x.fillStyle='#10B981';x.font=`800 48px ${ff}`;x.fillText(o.tier[0],W/2,1376);
+ x.fillStyle='#94a3b8';x.font=`500 28px ${ff}`;x.fillText(`${o.tags[0][1]} eyes · Symmetry ${o.tags[3][1]} · ${o.male?'Male':'Female'} ${o.conf.toFixed(0)}%`,W/2,1450);
+ o.M.forEach((m,i)=>{const y=1520+i*54;x.textAlign='left';x.fillStyle='#cbd5e1';x.font=`500 30px ${ff}`;x.fillText(m.n,120,y);x.textAlign='right';x.fillStyle=col(m.s);x.font=`800 30px ${ff}`;x.fillText(m.v,960,y)});
+ x.textAlign='center';x.fillStyle='#64748b';x.font=`500 24px ${ff}`;x.fillText('100% on-device AI · for entertainment only',W/2,1885);
+ return c;
+}
+$('dl').onclick=()=>{if(!out||!shot)return;card().toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='facelab-result.png';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000)},'image/png')};
+
+/* ---------- start ---------- */
+cam();load();loop();
+</script>
+</body>
+</html>
